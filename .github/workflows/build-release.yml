@@ -82,3 +82,17 @@ jobs:
             --notes "$NOTES" \
             --target "$GITHUB_SHA" \
             --latest
+
+      # Without the signing secrets, still give a downloadable APK from main, as a pre-release.
+      # Pre-releases are ignored by the in-app updater, and each one is signed with a throwaway key.
+      - name: Publish test pre-release (no signing secrets)
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && env.HAS_KEYSTORE != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="test-v1.0.${VERSION_CODE}"
+          gh release create "$TAG" dist/*.apk \
+            --title "SnapShort test build $TAG" \
+            --notes "Test build signed with a temporary key. Uninstall any earlier SnapShort before installing. Add the signing secrets to get auto-updating releases." \
+            --target "$GITHUB_SHA" \
+            --prerelease

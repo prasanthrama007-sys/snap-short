@@ -39,7 +39,7 @@ class VideoExporter(private val context: Context) {
     private var progressPoller: Runnable? = null
 
     fun buildComposition(project: Project): Composition {
-        val videoItems = project.clips.map { clip ->
+        val videoItems = project.clips.mapIndexed { index, clip ->
             val mediaItem = MediaItem.Builder()
                 .setUri(clip.uri)
                 .setClippingConfiguration(
@@ -54,7 +54,7 @@ class VideoExporter(private val context: Context) {
                 .setEffects(
                     Effects(
                         EffectsBuilder.audioProcessors(project, clip),
-                        EffectsBuilder.videoEffects(project, clip, includeSpeed = true),
+                        EffectsBuilder.videoEffects(project, index, includeSpeed = true),
                     ),
                 )
                 .build()
@@ -62,16 +62,40 @@ class VideoExporter(private val context: Context) {
         val sequences = mutableListOf(EditedMediaItemSequence(videoItems))
 
         project.music?.let { music ->
+            val duck = if (project.duckMusic && project.voiceOvers.isNotEmpty()) 0.35f else 1f
             val musicItem = EditedMediaItem.Builder(MediaItem.fromUri(music.uri))
                 .setRemoveVideo(true)
-                .setEffects(Effects(listOf(EffectsBuilder.volumeProcessor(music.volume)), emptyList()))
+                .setEffects(Effects(listOf(EffectsBuilder.volumeProcessor(music.volume * duck)), emptyList()))
                 .build()
             // Looping sequences repeat until the main (video) sequence ends.
             sequences += EditedMediaItemSequence(listOf(musicItem), /* isLooping= */ true)
         }
 
+        // Each voice-over is its own audio sequence, delayed with a silent gap to its start time.
+        val totalMs = project.totalDurationMs
+        project.voiceOvers.filter { it.startMs < totalMs && File(it.path).exists() }.forEach { vo ->
+            val endMs = minOf(vo.durationMs, totalMs - vo.startMs)
+            val voiceItem = EditedMediaItem.Builder(
+                MediaItem.Builder()
+                    .setUri(Uri.fromFile(File(vo.path)))
+                    .setClippingConfiguration(
+                        MediaItem.ClippingConfiguration.Builder().setEndPositionMs(endMs).build(),
+                    )
+                    .build(),
+            )
+                .setRemoveVideo(true)
+                .setEffects(Effects(listOf(EffectsBuilder.volumeProcessor(vo.volume)), emptyList()))
+                .build()
+            val builder = EditedMediaItemSequence.Builder()
+            if (vo.startMs > 0) builder.addGap(vo.startMs * 1000)
+            builder.addItem(voiceItem)
+            sequences += builder.build()
+        }
+
         return Composition.Builder(sequences)
-            .experimentalSetForceAudioTrack(project.music != null || project.originalVolume > 0f)
+            .experimentalSetForceAudioTrack(
+                project.music != null || project.originalVolume > 0f || project.voiceOvers.isNotEmpty(),
+            )
             .build()
     }
 

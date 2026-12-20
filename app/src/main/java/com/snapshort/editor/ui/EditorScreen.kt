@@ -1,6 +1,10 @@
 package com.snapshort.editor.ui
 
+import android.Manifest
 import android.content.ActivityNotFoundException
+import android.content.pm.PackageManager
+import androidx.core.content.ContextCompat
+import com.snapshort.editor.editor.TaskState
 import android.content.Context
 import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -83,9 +87,14 @@ fun EditorScreen(viewModel: EditorViewModel) {
     val addPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.PickMultipleVisualMedia(maxItems = 20),
     ) { uris -> viewModel.addClips(uris) }
-    val musicPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+    val musicPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         uri?.let { viewModel.setMusic(it) }
     }
+    val task by viewModel.task.collectAsState()
+    val micPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) viewModel.startRecording()
+    }
+    val context = LocalContext.current
 
     Column(
         Modifier
@@ -158,7 +167,14 @@ fun EditorScreen(viewModel: EditorViewModel) {
                 project = project,
                 selectedClip = project.clips.firstOrNull { it.id == selectedId } ?: project.clips.firstOrNull(),
                 viewModel = viewModel,
-                onPickMusic = { musicPicker.launch("audio/*") },
+                onPickMusic = { musicPicker.launch(arrayOf("audio/*")) },
+                onRecord = {
+                    if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                        viewModel.startRecording()
+                    } else {
+                        micPermission.launch(Manifest.permission.RECORD_AUDIO)
+                    }
+                },
             )
         }
     }
@@ -168,6 +184,39 @@ fun EditorScreen(viewModel: EditorViewModel) {
         onCancel = viewModel::cancelExport,
         onDismiss = viewModel::dismissExport,
     )
+    TaskDialog(task, onCancel = viewModel::cancelTask, onDismiss = viewModel::dismissTask)
+}
+
+@Composable
+private fun TaskDialog(state: TaskState, onCancel: () -> Unit, onDismiss: () -> Unit) {
+    when (state) {
+        is TaskState.Running -> AlertDialog(
+            onDismissRequest = {},
+            title = { Text(state.label) },
+            text = {
+                if (state.percent >= 0) {
+                    LinearProgressIndicator(progress = { state.percent / 100f }, modifier = Modifier.fillMaxWidth(), color = Brand)
+                } else {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = Brand)
+                }
+            },
+            confirmButton = {},
+            dismissButton = { TextButton(onClick = onCancel) { Text("Cancel") } },
+        )
+        is TaskState.Done -> AlertDialog(
+            onDismissRequest = onDismiss,
+            title = { Text("Done") },
+            text = { Text(state.message) },
+            confirmButton = { TextButton(onClick = onDismiss) { Text("OK") } },
+        )
+        is TaskState.Failed -> AlertDialog(
+            onDismissRequest = onDismiss,
+            title = { Text("Couldn't finish") },
+            text = { Text(state.message) },
+            confirmButton = { TextButton(onClick = onDismiss) { Text("OK") } },
+        )
+        TaskState.Idle -> Unit
+    }
 }
 
 @Composable
@@ -178,11 +227,11 @@ private fun TopBar(project: Project, onClose: () -> Unit, onExport: () -> Unit) 
     ) {
         IconButton(onClick = onClose) { Icon(Icons.Default.Close, "Close project") }
         Column(Modifier.weight(1f)) {
-            Text("SnapShort", fontWeight = FontWeight.Bold, fontSize = 18.sp)
+            Text(project.name, fontWeight = FontWeight.Bold, fontSize = 18.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             val total = project.totalDurationMs
             val over = total > Project.SHORTS_MAX_MS
             Text(
-                "${formatMs(total)} · ${project.aspect.label}" + if (over) " · over 3:00 Shorts limit" else "",
+                "${formatMs(total)} · ${project.aspect.label}" + if (over) " · over 3:00 Shorts limit" else " · auto-saved",
                 color = if (over) Brand else MaterialTheme.colorScheme.onSurfaceVariant,
                 fontSize = 12.sp,
             )
@@ -316,7 +365,7 @@ private fun ExportDialog(state: ExportState, onCancel: () -> Unit, onDismiss: ()
     when (state) {
         is ExportState.Running -> AlertDialog(
             onDismissRequest = {},
-            title = { Text("Exporting…") },
+            title = { Text(if (state.parts > 1) "Exporting Short ${state.part} of ${state.parts}…" else "Exporting…") },
             text = {
                 Column {
                     LinearProgressIndicator(progress = { state.percent / 100f }, modifier = Modifier.fillMaxWidth(), color = Brand)
@@ -329,11 +378,14 @@ private fun ExportDialog(state: ExportState, onCancel: () -> Unit, onDismiss: ()
         )
         is ExportState.Done -> AlertDialog(
             onDismissRequest = onDismiss,
-            title = { Text("Your Short is ready") },
+            title = { Text(if (state.count > 1) "${state.count} Shorts are ready" else "Your Short is ready") },
             text = {
                 Text(
-                    if (state.savedUri != null) "Saved to Movies/SnapShort in your gallery."
-                    else "Export finished. Use Share to save or send it.",
+                    when {
+                        state.count > 1 -> "All parts are saved to Movies/SnapShort. Share sends the last part."
+                        state.savedUri != null -> "Saved to Movies/SnapShort in your gallery."
+                        else -> "Export finished. Use Share to save or send it."
+                    },
                 )
             },
             confirmButton = {
