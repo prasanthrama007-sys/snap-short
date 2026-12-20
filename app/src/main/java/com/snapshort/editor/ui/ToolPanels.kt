@@ -47,7 +47,21 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.foundation.Image
+import androidx.compose.material.icons.filled.Animation
+import androidx.compose.material.icons.filled.ClosedCaption
+import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.Layers
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.Stop
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.graphics.asImageBitmap
+import com.snapshort.editor.export.CoverStyle
+import com.snapshort.editor.model.KeyColor
+import com.snapshort.editor.model.MotionPreset
+import com.snapshort.editor.model.SpeedRamp
+import com.snapshort.editor.model.TransitionType
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -78,12 +92,17 @@ enum class Tool(val label: String, val icon: ImageVector) {
     FRAME("Frame", Icons.Default.Crop),
     TRIM("Trim", Icons.Default.ContentCut),
     SPEED("Speed", Icons.Default.Speed),
-    FILTERS("Filters", Icons.Default.AutoAwesome),
-    ADJUST("Adjust", Icons.Default.Tune),
+    TRANSITIONS("Transitions", Icons.Default.Animation),
+    CAPTIONS("Captions", Icons.Default.ClosedCaption),
     TEXT("Text", Icons.Default.TextFields),
     STICKERS("Stickers", Icons.Default.EmojiEmotions),
-    AUDIO("Audio", Icons.Default.MusicNote),
-    QUALITY("Quality", Icons.Default.HighQuality),
+    FILTERS("Filters", Icons.Default.AutoAwesome),
+    ADJUST("Adjust", Icons.Default.Tune),
+    KEY("Green screen", Icons.Default.Layers),
+    AUDIO("Music", Icons.Default.MusicNote),
+    VOICE("Voice-over", Icons.Default.Mic),
+    COVER("Cover", Icons.Default.Image),
+    QUALITY("Export", Icons.Default.HighQuality),
 }
 
 @Composable
@@ -93,6 +112,7 @@ fun ToolPanel(
     selectedClip: Clip?,
     viewModel: EditorViewModel,
     onPickMusic: () -> Unit,
+    onRecord: () -> Unit,
 ) {
     Column(
         Modifier
@@ -111,6 +131,11 @@ fun ToolPanel(
             Tool.STICKERS -> StickerPanel(project, viewModel)
             Tool.AUDIO -> AudioPanel(project, viewModel, onPickMusic)
             Tool.QUALITY -> QualityPanel(project, viewModel)
+            Tool.TRANSITIONS -> selectedClip?.let { TransitionsPanel(project, it, viewModel) }
+            Tool.CAPTIONS -> CaptionsPanel(project, viewModel)
+            Tool.KEY -> ChromaKeyPanel(project, viewModel)
+            Tool.VOICE -> VoicePanel(project, viewModel, onRecord)
+            Tool.COVER -> selectedClip?.let { CoverPanel(project, it, viewModel) }
         }
     }
 }
@@ -252,6 +277,18 @@ private fun TrimPanel(clip: Clip, vm: EditorViewModel) {
             Icon(Icons.Default.Delete, null); Spacer(Modifier.width(4.dp)); Text("Delete")
         }
     }
+    Spacer(Modifier.height(10.dp))
+    SectionTitle("Long video to Shorts")
+    Text(
+        "Cut this clip into equal parts, then use Export > \"Export each clip as its own Short\".",
+        fontSize = 12.sp,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        listOf(15, 30, 45, 60).forEach { sec ->
+            FilterChip(selected = false, onClick = { vm.splitIntoParts(clip.id, sec * 1000L) }, label = { Text("${sec}s parts") })
+        }
+    }
 }
 
 // ------------------------------------------------------------------ Speed
@@ -274,6 +311,195 @@ private fun SpeedPanel(clip: Clip, vm: EditorViewModel) {
         fontSize = 12.sp,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
+    Spacer(Modifier.height(10.dp))
+    SectionTitle("Speed ramp")
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        SpeedRamp.entries.forEach { ramp ->
+            FilterChip(selected = false, onClick = { vm.applySpeedRamp(clip.id, ramp) }, label = { Text(ramp.label) })
+        }
+    }
+    Text(
+        "A ramp splits the clip into fast and slow pieces, like a slow-motion moment in the middle (Hero).",
+        fontSize = 12.sp,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+}
+
+// ------------------------------------------------------------------ Transitions & motion
+
+@Composable
+private fun TransitionsPanel(project: Project, clip: Clip, vm: EditorViewModel) {
+    val index = project.clips.indexOfFirst { it.id == clip.id }
+    SectionTitle("Transition into clip ${index + 1}")
+    if (index == 0) {
+        Text("Pick clip 2 or later to set how it enters. The first clip starts the video.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    } else {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            TransitionType.entries.forEach { t ->
+                FilterChip(selected = clip.transition == t, onClick = { vm.setTransition(clip.id, t) }, label = { Text(t.label) })
+            }
+        }
+    }
+    TextButton(onClick = { vm.setTransitionForAll(clip.transition) }) { Text("Use \"${clip.transition.label}\" between all clips") }
+    Spacer(Modifier.height(6.dp))
+    SectionTitle("Motion (Ken Burns)")
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        MotionPreset.entries.forEach { m ->
+            FilterChip(selected = clip.motion == m, onClick = { vm.setMotion(clip.id, m) }, label = { Text(m.label) })
+        }
+    }
+    Text("Slow zooms and pans bring photos and static shots to life.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+}
+
+// ------------------------------------------------------------------ Captions
+
+private val captionLanguages = listOf(
+    "en-US" to "English (US)", "en-IN" to "English (India)", "hi-IN" to "Hindi", "ta-IN" to "Tamil",
+    "te-IN" to "Telugu", "kn-IN" to "Kannada", "ml-IN" to "Malayalam", "mr-IN" to "Marathi",
+    "bn-IN" to "Bengali", "es-ES" to "Spanish",
+)
+
+@Composable
+private fun CaptionsPanel(project: Project, vm: EditorViewModel) {
+    var language by remember { mutableStateOf(captionLanguages.first().first) }
+    SectionTitle("Auto-captions")
+    Text(
+        "SnapShort listens to your clips on the phone and adds short, timed captions you can edit.",
+        fontSize = 12.sp,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    Spacer(Modifier.height(6.dp))
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        captionLanguages.forEach { (tag, name) ->
+            FilterChip(selected = language == tag, onClick = { language = tag }, label = { Text(name, fontSize = 12.sp) })
+        }
+    }
+    Spacer(Modifier.height(8.dp))
+    if (!vm.captionsSupported) {
+        Text("Auto-captions need Android 13 or newer with speech recognition installed.", fontSize = 12.sp, color = Brand)
+    }
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Button(
+            onClick = { vm.generateCaptions(language) },
+            enabled = vm.captionsSupported,
+            colors = ButtonDefaults.buttonColors(containerColor = Brand),
+        ) { Text("Generate captions") }
+        val autoCount = project.texts.count { it.id.startsWith("cap_") }
+        if (autoCount > 0) OutlinedButton(onClick = vm::removeAutoCaptions) { Text("Remove $autoCount") }
+    }
+}
+
+// ------------------------------------------------------------------ Green screen
+
+private val replaceColors = listOf(
+    Color.Black, Color.White, Color(0xFFFF0050), Color(0xFF2962FF), Color(0xFFFFD600), Color(0xFF00C853),
+)
+
+@Composable
+private fun ChromaKeyPanel(project: Project, vm: EditorViewModel) {
+    val ck = project.chromaKey
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        SectionTitle("Green screen")
+        Spacer(Modifier.weight(1f))
+        Switch(checked = ck.enabled, onCheckedChange = { vm.setChromaKey(ck.copy(enabled = it)) })
+    }
+    Text("Removes a green or blue backdrop and fills it with a colour.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        KeyColor.entries.forEach { k ->
+            FilterChip(selected = ck.key == k, onClick = { vm.setChromaKey(ck.copy(key = k, enabled = true)) }, label = { Text(k.label) })
+        }
+    }
+    LabeledSlider("Strength", ck.threshold, 0.05f..0.5f, "${(ck.threshold * 200).roundToInt()}") {
+        vm.setChromaKey(ck.copy(threshold = it, enabled = true))
+    }
+    Text("Background colour", fontSize = 13.sp)
+    Spacer(Modifier.height(4.dp))
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        replaceColors.forEach { c ->
+            Box(
+                Modifier
+                    .size(28.dp)
+                    .clip(CircleShape)
+                    .background(c)
+                    .border(2.dp, if (ck.replaceColor == c.toArgb()) Brand else Color.Gray, CircleShape)
+                    .clickable { vm.setChromaKey(ck.copy(replaceColor = c.toArgb(), enabled = true)) },
+            )
+        }
+    }
+}
+
+// ------------------------------------------------------------------ Voice-over
+
+@Composable
+private fun VoicePanel(project: Project, vm: EditorViewModel, onRecord: () -> Unit) {
+    val rec by vm.recording.collectAsState()
+    SectionTitle("Voice-over")
+    Text(
+        "Recording starts at the playhead and plays the video muted so you can talk over it.",
+        fontSize = 12.sp,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    Spacer(Modifier.height(8.dp))
+    if (rec.active) {
+        Button(onClick = vm::stopRecording, colors = ButtonDefaults.buttonColors(containerColor = Brand)) {
+            Icon(Icons.Default.Stop, null); Spacer(Modifier.width(6.dp)); Text("Stop  ${formatMs(rec.elapsedMs)}")
+        }
+    } else {
+        Button(onClick = onRecord, colors = ButtonDefaults.buttonColors(containerColor = Brand)) {
+            Icon(Icons.Default.Mic, null); Spacer(Modifier.width(6.dp)); Text("Record from playhead")
+        }
+    }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text("Lower music under voice-overs", modifier = Modifier.weight(1f), fontSize = 13.sp)
+        Switch(checked = project.duckMusic, onCheckedChange = vm::setDuckMusic)
+    }
+    project.voiceOvers.forEachIndexed { i, vo ->
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .padding(vertical = 4.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(MaterialTheme.colorScheme.surfaceVariant)
+                .padding(10.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("🎙 Take ${i + 1} · ${formatMs(vo.startMs)} · ${formatMs(vo.durationMs)}", modifier = Modifier.weight(1f), fontSize = 13.sp)
+                TextButton(onClick = { vm.removeVoiceOver(vo.id) }) { Text("Remove") }
+            }
+            LabeledSlider("Volume", vo.volume, 0f..1.5f, "${(vo.volume * 100).roundToInt()}%") { vm.setVoiceOverVolume(vo.id, it) }
+        }
+    }
+}
+
+// ------------------------------------------------------------------ Cover
+
+@Composable
+private fun CoverPanel(project: Project, clip: Clip, vm: EditorViewModel) {
+    val cover by vm.cover.collectAsState()
+    var at by remember(clip.id) { mutableStateOf(clip.trimStartMs.toFloat()) }
+    var title by remember { mutableStateOf(project.name.takeIf { it != "Untitled Short" } ?: "") }
+    var style by remember { mutableStateOf(CoverStyle.BOLD_BOTTOM) }
+    SectionTitle("Cover / thumbnail · ${clip.name}")
+    LabeledSlider("Frame", at, clip.trimStartMs.toFloat()..clip.trimEndMs.toFloat().coerceAtLeast(clip.trimStartMs + 1f), formatMs(at.toLong())) { at = it }
+    OutlinedTextField(value = title, onValueChange = { title = it }, placeholder = { Text("Cover title") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+    Spacer(Modifier.height(6.dp))
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        CoverStyle.entries.forEach { st ->
+            FilterChip(selected = style == st, onClick = { style = st }, label = { Text(st.label, fontSize = 12.sp) })
+        }
+    }
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        OutlinedButton(onClick = { vm.makeCover(clip.id, at.toLong(), title, style) }) { Text("Preview") }
+        Button(onClick = vm::saveCover, enabled = cover != null, colors = ButtonDefaults.buttonColors(containerColor = Brand)) { Text("Save cover") }
+    }
+    cover?.let { bmp ->
+        Spacer(Modifier.height(8.dp))
+        Image(
+            bitmap = bmp.asImageBitmap(),
+            contentDescription = "Cover preview",
+            modifier = Modifier.height(180.dp).clip(RoundedCornerShape(8.dp)),
+        )
+    }
 }
 
 // ------------------------------------------------------------------ Filters
@@ -517,6 +743,19 @@ private fun AudioPanel(project: Project, vm: EditorViewModel, onPickMusic: () ->
             fontSize = 12.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+        Spacer(Modifier.height(10.dp))
+        val beats by vm.beats.collectAsState()
+        SectionTitle("Beat sync")
+        if (beats.isEmpty()) {
+            OutlinedButton(onClick = vm::detectBeats) { Text("Find the beats") }
+        } else {
+            Text("${beats.size} beats found. Cut every:", fontSize = 13.sp)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(1, 2, 4, 8).forEach { n ->
+                    FilterChip(selected = false, onClick = { vm.syncClipsToBeats(n) }, label = { Text(if (n == 1) "1 beat" else "$n beats") })
+                }
+            }
+        }
     }
 }
 
@@ -540,6 +779,16 @@ private fun QualityPanel(project: Project, vm: EditorViewModel) {
             fontSize = 12.sp,
             color = Brand,
         )
+    }
+    if (project.clips.size > 1) {
+        var labelParts by remember { mutableStateOf(true) }
+        Spacer(Modifier.height(10.dp))
+        SectionTitle("Export each clip as its own Short")
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Add \"Part 1, Part 2…\" labels", modifier = Modifier.weight(1f), fontSize = 13.sp)
+            Switch(checked = labelParts, onCheckedChange = { labelParts = it })
+        }
+        OutlinedButton(onClick = { vm.startBatchExport(labelParts) }) { Text("Export ${project.clips.size} Shorts") }
     }
     if (project.aspect != AspectRatioPreset.SHORTS_9_16) {
         Text(

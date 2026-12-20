@@ -20,7 +20,16 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import android.text.format.DateUtils
+import androidx.compose.foundation.clickable
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Animation
+import androidx.compose.material.icons.filled.ClosedCaption
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.Layers
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material3.IconButton
 import androidx.compose.material.icons.filled.AspectRatio
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.ContentCut
@@ -110,6 +119,33 @@ fun HomeScreen(viewModel: EditorViewModel) {
             }
         }
 
+        val drafts by viewModel.drafts.collectAsState()
+        if (drafts.isNotEmpty()) {
+            Spacer(Modifier.height(24.dp))
+            Text("Drafts", fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
+            Spacer(Modifier.height(8.dp))
+            drafts.take(10).forEach { d ->
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp).clickable { viewModel.openDraft(d.id) },
+                ) {
+                    Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(d.name, fontWeight = FontWeight.Medium, maxLines = 1)
+                            Text(
+                                "${d.clipCount} clip${if (d.clipCount == 1) "" else "s"} · ${formatMs(d.durationMs)} · " +
+                                    DateUtils.getRelativeTimeSpanString(d.updatedAt),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontSize = 12.sp,
+                            )
+                        }
+                        IconButton(onClick = { viewModel.deleteDraft(d.id) }) { Icon(Icons.Default.Delete, "Delete draft") }
+                    }
+                }
+            }
+        }
+
         Spacer(Modifier.height(24.dp))
         Text("What you can do", fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
         Spacer(Modifier.height(10.dp))
@@ -118,7 +154,12 @@ fun HomeScreen(viewModel: EditorViewModel) {
         Feature(Icons.Default.Speed, "Speed control", "0.25x slow motion up to 4x fast forward")
         Feature(Icons.Default.AutoAwesome, "Filters and adjust", "10 looks plus brightness, contrast, saturation, hue")
         Feature(Icons.Default.TextFields, "Text and stickers", "Timed captions and emoji stickers anywhere on screen")
-        Feature(Icons.Default.MusicNote, "Music", "Background track with separate volume for the original sound")
+        Feature(Icons.Default.MusicNote, "Music and beat sync", "Background track, cuts that land on the beat")
+        Feature(Icons.Default.ClosedCaption, "Auto-captions", "On-device speech to text in English and Indian languages")
+        Feature(Icons.Default.Mic, "Voice-over", "Record narration over the video, music ducks automatically")
+        Feature(Icons.Default.Animation, "Transitions and motion", "Fade, flash, zoom, slide, Ken Burns, speed ramps")
+        Feature(Icons.Default.Layers, "Green screen and blur fit", "Chroma key and blurred background bars")
+        Feature(Icons.Default.Image, "Covers and batch Shorts", "Thumbnail maker, split a long video into many Shorts")
 
         Spacer(Modifier.height(20.dp))
         val updateLabel = when (val u = update) {

@@ -20,6 +20,7 @@ enum class AspectRatioPreset(val label: String, val w: Int, val h: Int, val hint
 enum class FitMode(val label: String) {
     FILL("Fill (crop)"),
     FIT("Fit (bars)"),
+    BLUR("Fit (blur)"),
     STRETCH("Stretch"),
 }
 
@@ -42,6 +43,58 @@ enum class ExportQuality(val label: String, val shortSide: Int) {
     QHD_1440("1440p", 1440),
 }
 
+/** How a clip enters (and, for Fade, how the previous clip leaves). */
+enum class TransitionType(val label: String) {
+    NONE("Cut"),
+    FADE("Fade"),
+    FLASH("Flash"),
+    ZOOM("Zoom"),
+    SLIDE("Slide"),
+}
+
+/** Slow camera move across the whole clip ("Ken Burns"). */
+enum class MotionPreset(val label: String) {
+    NONE("None"),
+    ZOOM_IN("Zoom in"),
+    ZOOM_OUT("Zoom out"),
+    PAN_LEFT("Pan left"),
+    PAN_RIGHT("Pan right"),
+}
+
+/**
+ * Speed ramp presets. Each segment is (share of the clip's source length, speed). Applying a ramp
+ * splits the clip into constant-speed pieces, which keeps audio and video in sync.
+ */
+enum class SpeedRamp(val label: String, val segments: List<Pair<Float, Float>>) {
+    HERO("Hero", listOf(0.35f to 1f, 0.30f to 0.35f, 0.35f to 1f)),
+    MONTAGE("Montage", listOf(0.3f to 2.5f, 0.4f to 1f, 0.3f to 2.5f)),
+    BULLET("Bullet", listOf(0.4f to 2f, 0.2f to 0.3f, 0.4f to 2f)),
+    RUSH_IN("Rush in", listOf(0.5f to 3f, 0.5f to 1f)),
+    SLOW_END("Slow end", listOf(0.6f to 1f, 0.4f to 0.4f)),
+}
+
+enum class KeyColor(val label: String, val r: Float, val g: Float, val b: Float) {
+    GREEN("Green", 0f, 1f, 0f),
+    BLUE("Blue", 0f, 0f, 1f),
+}
+
+data class ChromaKey(
+    val enabled: Boolean = false,
+    val key: KeyColor = KeyColor.GREEN,
+    /** Distance in chroma space below which pixels are replaced, 0.05..0.5. */
+    val threshold: Float = 0.18f,
+    val replaceColor: Int = 0xFF000000.toInt(),
+)
+
+data class VoiceOver(
+    val id: String = UUID.randomUUID().toString(),
+    val path: String,
+    /** Start on the output timeline. */
+    val startMs: Long,
+    val durationMs: Long,
+    val volume: Float = 1f,
+)
+
 data class Clip(
     val id: String = UUID.randomUUID().toString(),
     val uri: Uri,
@@ -55,6 +108,8 @@ data class Clip(
     val trimStartMs: Long = 0,
     val trimEndMs: Long = durationMs,
     val speed: Float = 1f,
+    val transition: TransitionType = TransitionType.NONE,
+    val motion: MotionPreset = MotionPreset.NONE,
 ) {
     /** Size as it is displayed, after the container rotation. */
     val displayWidth: Int get() = if (rotation % 180 == 0) width else height
@@ -110,6 +165,9 @@ data class MusicTrack(
 )
 
 data class Project(
+    val id: String = UUID.randomUUID().toString(),
+    val name: String = "Untitled Short",
+    val updatedAt: Long = System.currentTimeMillis(),
     val clips: List<Clip> = emptyList(),
     val aspect: AspectRatioPreset = AspectRatioPreset.SHORTS_9_16,
     val fitMode: FitMode = FitMode.FILL,
@@ -121,8 +179,15 @@ data class Project(
     val originalVolume: Float = 1f,
     val quality: ExportQuality = ExportQuality.FHD_1080,
     val showSafeZone: Boolean = true,
+    val chromaKey: ChromaKey = ChromaKey(),
+    val voiceOvers: List<VoiceOver> = emptyList(),
+    /** Lower the music while voice-overs exist. */
+    val duckMusic: Boolean = true,
 ) {
     val totalDurationMs: Long get() = clips.sumOf { it.outputDurationMs }
+
+    /** Where clip [index] starts on the output timeline. */
+    fun clipStartMs(index: Int): Long = clips.take(index).sumOf { it.outputDurationMs }
 
     /** Width:height of the output frame. */
     fun outputRatio(): Pair<Int, Int> {

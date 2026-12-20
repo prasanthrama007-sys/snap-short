@@ -1,6 +1,7 @@
 package com.snapshort.editor.editor
 
 import android.graphics.Color
+import android.graphics.Matrix
 import android.text.SpannableString
 import android.text.Spanned
 import android.text.style.AbsoluteSizeSpan
@@ -15,7 +16,9 @@ import androidx.media3.common.audio.SonicAudioProcessor
 import androidx.media3.effect.Brightness
 import androidx.media3.effect.Contrast
 import androidx.media3.effect.Crop
+import androidx.media3.effect.GaussianBlurWithFrameOverlaid
 import androidx.media3.effect.HslAdjustment
+import androidx.media3.effect.MatrixTransformation
 import androidx.media3.effect.OverlayEffect
 import androidx.media3.effect.OverlaySettings
 import androidx.media3.effect.Presentation
@@ -30,6 +33,8 @@ import com.google.common.collect.ImmutableList
 import com.snapshort.editor.model.Clip
 import com.snapshort.editor.model.FilterPreset
 import com.snapshort.editor.model.FitMode
+import com.snapshort.editor.model.MotionPreset
+import com.snapshort.editor.model.TransitionType
 import com.snapshort.editor.model.Project
 import com.snapshort.editor.model.TextItem
 
@@ -39,7 +44,11 @@ import com.snapshort.editor.model.TextItem
  */
 object EffectsBuilder {
 
-    fun videoEffects(project: Project, clip: Clip, includeSpeed: Boolean): List<Effect> {
+    private const val TRANSITION_US = 450_000L
+
+    fun videoEffects(project: Project, clipIndex: Int, includeSpeed: Boolean): List<Effect> {
+        val clip = project.clips[clipIndex]
+        val nextClip = project.clips.getOrNull(clipIndex + 1)
         val effects = mutableListOf<Effect>()
         if (includeSpeed && clip.speed != 1f) effects += SpeedChangeEffect(clip.speed)
 
@@ -49,6 +58,11 @@ object EffectsBuilder {
                 .setRotationDegrees(framing.rotation.toFloat())
                 .setScale(if (framing.flipHorizontal) -1f else 1f, 1f)
                 .build()
+        }
+
+        val ck = project.chromaKey
+        if (ck.enabled) {
+            effects += ChromaKeyEffect(ck.key.r, ck.key.g, ck.key.b, ck.threshold, ck.replaceColor)
         }
 
         val swap = framing.rotation % 180 != 0
@@ -70,6 +84,26 @@ object EffectsBuilder {
             FitMode.STRETCH -> effects += Presentation.createForWidthAndHeight(
                 outW, outH, Presentation.LAYOUT_STRETCH_TO_FIT,
             )
+            FitMode.BLUR -> {
+                // Stretch the whole frame to the output, blur it, and draw the sharp frame on top at
+                // its true shape: the classic "blurred bars" look.
+                effects += Presentation.createForWidthAndHeight(outW, outH, Presentation.LAYOUT_STRETCH_TO_FIT)
+                val srcRatio = srcW.toFloat() / srcH
+                val outRatio = outW.toFloat() / outH
+                val (sx, sy) = if (srcRatio > outRatio) 1f to (outRatio / srcRatio) else (srcRatio / outRatio) to 1f
+                effects += GaussianBlurWithFrameOverlaid(outW / 36f, sx, sy)
+            }
+        }
+
+        // Clip timing: export timestamps are already sped up; preview plays at source speed.
+        val clipDurationUs = if (includeSpeed) clip.outputDurationMs * 1000 else (clip.trimEndMs - clip.trimStartMs) * 1000
+        val transitionIn = if (clipIndex > 0) clip.transition else TransitionType.NONE
+        if (clip.motion != MotionPreset.NONE || transitionIn == TransitionType.ZOOM || transitionIn == TransitionType.SLIDE) {
+            effects += ClipMotion(clip.motion, transitionIn, clipDurationUs)
+        }
+        val fadeOut = nextClip?.transition == TransitionType.FADE
+        if (transitionIn == TransitionType.FADE || transitionIn == TransitionType.FLASH || fadeOut) {
+            effects += ClipFade(transitionIn, fadeOut, clipDurationUs)
         }
 
         effects += filterEffects(project.filter)
@@ -89,6 +123,69 @@ object EffectsBuilder {
             effects += OverlayEffect(ImmutableList.copyOf(overlays))
         }
         return effects
+    }
+
+    /** Pan/zoom over the clip plus zoom or slide entrances, in normalized device coordinates. */
+    private class ClipMotion(
+        private val motion: MotionPreset,
+        private val transitionIn: TransitionType,
+        private val durationUs: Long,
+    ) : MatrixTransformation {
+        private var baseUs = Long.MIN_VALUE
+
+        override fun getMatrix(presentationTimeUs: Long): Matrix {
+            if (baseUs == Long.MIN_VALUE || presentationTimeUs < baseUs) baseUs = presentationTimeUs
+            val local = presentationTimeUs - baseUs
+            val p = (local.toFloat() / durationUs.coerceAtLeast(1)).coerceIn(0f, 1f)
+            var scale = 1f
+            var tx = 0f
+            when (motion) {
+                MotionPreset.ZOOM_IN -> scale = 1f + 0.25f * p
+                MotionPreset.ZOOM_OUT -> scale = 1.25f - 0.25f * p
+                MotionPreset.PAN_LEFT -> { scale = 1.2f; tx = 0.15f - 0.3f * p }
+                MotionPreset.PAN_RIGHT -> { scale = 1.2f; tx = -0.15f + 0.3f * p }
+                MotionPreset.NONE -> Unit
+            }
+            val t = (local.toFloat() / TRANSITION_US).coerceIn(0f, 1f)
+            val ease = 1f - (1f - t) * (1f - t)
+            when (transitionIn) {
+                TransitionType.ZOOM -> scale *= 1f + 0.35f * (1f - ease)
+                TransitionType.SLIDE -> tx += 2f * (1f - ease)
+                else -> Unit
+            }
+            return Matrix().apply {
+                postScale(scale, scale)
+                postTranslate(tx, 0f)
+            }
+        }
+    }
+
+    /** Fade from black / flash from white at the start, fade to black at the end. */
+    private class ClipFade(
+        private val transitionIn: TransitionType,
+        private val fadeOut: Boolean,
+        private val durationUs: Long,
+    ) : RgbMatrix {
+        private var baseUs = Long.MIN_VALUE
+
+        override fun getMatrix(presentationTimeUs: Long, useHdr: Boolean): FloatArray {
+            if (baseUs == Long.MIN_VALUE || presentationTimeUs < baseUs) baseUs = presentationTimeUs
+            val local = presentationTimeUs - baseUs
+            val inK = if (transitionIn == TransitionType.FADE || transitionIn == TransitionType.FLASH) {
+                (local.toFloat() / TRANSITION_US).coerceIn(0f, 1f)
+            } else 1f
+            val outK = if (fadeOut) ((durationUs - local).toFloat() / TRANSITION_US).coerceIn(0f, 1f) else 1f
+            val m = FloatArray(16)
+            if (transitionIn == TransitionType.FLASH && inK < 1f) {
+                val k = inK
+                m[0] = k; m[5] = k; m[10] = k; m[15] = 1f
+                m[12] = 1f - k; m[13] = 1f - k; m[14] = 1f - k
+            } else {
+                val k = inK * outK
+                m[0] = k; m[5] = k; m[10] = k; m[15] = 1f
+            }
+            return m
+        }
     }
 
     fun audioProcessors(project: Project, clip: Clip): List<AudioProcessor> {
